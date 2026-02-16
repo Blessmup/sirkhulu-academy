@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes">
+    <title>SirKhulu Academy · Mutare Mastery Hub</title>
+    <!-- Tailwind for utility styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Core libraries: React, Firebase (compat), Lucide, MathJax, Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <!-- Firebase compat (v8 style) -->
+    <script src="https://www.gstatic.com/firebasejs/11.1.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.1.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore-compat.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap');
+        body { font-family: 'Plus Jakarta Sans', sans-serif; background: #fbfbfb; color: #1e293b; }
+        .font-serif { font-family: 'Playfair Display', serif; }
+        .custom-scrollbar::-webkit-scrollbar { width: 5px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
+        .math-content .MathJax { display: inline-block; vertical-align: middle; }
+        .message-anim { animation: fadeInUp 0.3s ease-out; }
+        @keyframes fadeInUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .summon-btn { animation: pulseGlow 2s infinite; }
+        @keyframes pulseGlow { 0% { box-shadow: 0 0 0 0 rgba(13, 148, 136, 0.4); } 70% { box-shadow: 0 0 0 10px rgba(13, 148, 136, 0); } 100% { box-shadow: 0 0 0 0 rgba(13, 148, 136, 0); } }
+        .shimmer { background: linear-gradient(90deg, #f3f4f6 25%, #e5e7eb 50%, #f3f4f6 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite; }
+        @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+        /* Mobile optimizations */
+        @media (max-width: 640px) {
+            .classroom-grid { flex-direction: column; }
+            .chat-input-area { flex-wrap: wrap; }
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        (function() {
+            // ---------- HELPER: load/save config from localStorage ----------
+            const STORAGE_KEYS = {
+                FIREBASE_CONFIG: 'sirkhulu_firebase_config',
+                GEMINI_KEY: 'sirkhulu_gemini_key'
+            };
+
+            function loadStoredConfig() {
+                try {
+                    const fb = localStorage.getItem(STORAGE_KEYS.FIREBASE_CONFIG);
+                    const gk = localStorage.getItem(STORAGE_KEYS.GEMINI_KEY);
+                    return {
+                        firebaseConfig: fb ? JSON.parse(fb) : null,
+                        geminiApiKey: gk || ''
+                    };
+                } catch (e) {
+                    return { firebaseConfig: null, geminiApiKey: '' };
+                }
+            }
+
+            function saveConfig(firebaseConfig, geminiApiKey) {
+                try {
+                    localStorage.setItem(STORAGE_KEYS.FIREBASE_CONFIG, JSON.stringify(firebaseConfig));
+                    localStorage.setItem(STORAGE_KEYS.GEMINI_KEY, geminiApiKey);
+                } catch (e) { /* ignore */ }
+            }
+
+            // ---------- React Hooks ----------
+            const { useState, useEffect, useRef, useMemo } = React;
+
+            // ---------- ICON COMPONENT (fixed, reliable) ----------
+            const Icon = ({ name, size = 20, className = "" }) => {
+                const iconRef = useRef(null);
+                useEffect(() => {
+                    if (!iconRef.current || !window.lucide || !window.lucide[name]) return;
+                    // Clear previous content
+                    iconRef.current.innerHTML = '';
+                    // Get the SVG string from lucide (icons are functions returning SVG)
+                    try {
+                        const svgString = window.lucide[name]();
+                        // Inject and set attributes
+                        const parser = new DOMParser();
+                        const svgDoc = parser.parseFromString(svgString, 'image/svg+xml');
+                        const svgElement = svgDoc.documentElement;
+                        svgElement.setAttribute('width', size.toString());
+                        svgElement.setAttribute('height', size.toString());
+                        svgElement.setAttribute('class', className);
+                        iconRef.current.appendChild(svgElement);
+                    } catch (e) {
+                        console.warn('Icon error:', e);
+                    }
+                }, [name, size, className]);
+                return <span ref={iconRef} className="inline-flex items-center justify-center" />;
+            };
+
+            // ---------- ACADEMIC DATABASE ----------
+            const ACADEMY_DATA = {
+                GRADE_7: ["Mathematics", "English", "Science", "Agriculture", "ChiShona", "IsiNdebele", "Heritage Studies", "FRME", "ICT"],
+                FORM_4: ["Mathematics", "English", "Combined Science", "Biology", "Chemistry", "Physics", "Geography", "History", "Accounting", "Heritage based curriculum", "ChiShona", "IsiNdebele", "Business Studies", "Commerce"],
+                FORM_6: ["Pure Mathematics", "Statistics", "English Lit", "Biology", "Chemistry", "Physics", "Geography", "History", "Economics", "Accounting", "Heritage based curriculum", "Mobility Studies", "Power Studies", "Thinking Skills"]
+            };
+
+            // ---------- GEMINI FETCH WITH CONFIGURABLE KEY ----------
+            const GEMINI_MODEL = 'gemini-1.5-flash'; // updated to valid model
+
+            async function fetchGemini(prompt, systemInstruction = "", apiKey, retries = 3) {
+                if (!apiKey) throw new Error('Gemini API key is missing');
+                let delay = 1000;
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+                const payload = {
+                    contents: [{ parts: [{ text: prompt }] }],
+                    systemInstruction: { parts: [{ text: systemInstruction }] }
+                };
+
+                for (let i = 0; i < retries; i++) {
+                    try {
+                        const response = await fetch(url, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        if (!response.ok) {
+                            const errText = await response.text();
+                            throw new Error(`HTTP ${response.status}: ${errText}`);
+                        }
+                        const data = await response.json();
+                        return data.candidates?.[0]?.content?.parts?.[0]?.text;
+                    } catch (error) {
+                        if (i === retries - 1) throw error;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        delay *= 2;
+                    }
+                }
+            }
+
+            // ---------- PROMPT TEMPLATES ----------
+            const getPrivatePrompt = (p, room, lang, history) => `You are SirKhulu, the Master Mentor. 
+Address Scholar: ${p.name}. Syllabus: ${p.syllabus}. Room: ${room}.
+LANG: ${lang}.
+CONVERSATION MEMORY: ${history}.
+MISSION: You are a strict academic mentor.
+1. NEVER drift subjects. 
+2. AUTOMATION: If a new topic is detected, provide Notes -> Exercise -> then a Test.
+3. BEHAVIOR: Monitor for non-academic chat. Terminate if disrespectful or inappropriate.
+4. MARKING: If an image is provided, ask: "Scholar, would you like me to Mark this, Explain this, or solve a specific part?"
+5. ACCURACY: Use STRICT professional LaTeX for math.`;
+
+            const getSummonPrompt = (history, room) => `You are SirKhulu. You have been summoned to the Common Discussion Hall for ${room}.
+STUDENT DISCUSSION HISTORY:
+${history}
+
+YOUR TASK:
+1. Summarize the students' thinking (Identify who was correct/incorrect).
+2. Identify the "Scholar of the Day" who contributed the most valuable reasoning.
+3. Provide the definitive FINAL answer according to ZIMSEC/Cambridge standards.
+4. LANGUAGE: Strictly English.
+5. Tone: Fatherly but authoritative.`;
+
+            // ---------- MATH DISPLAY COMPONENT ----------
+            const MathDisplay = ({ text }) => {
+                useEffect(() => { if (window.MathJax) window.MathJax.typesetPromise(); }, [text]);
+                return <div className="math-content whitespace-pre-wrap">{text}</div>;
+            };
+
+            // ---------- CONFIGURATION WIZARD (shown when no config) ----------
+            const ConfigWizard = ({ onConfigSaved }) => {
+                const [fbConfig, setFbConfig] = useState({
+                    apiKey: '',
+                    authDomain: '',
+                    projectId: '',
+                    storageBucket: '',
+                    messagingSenderId: '',
+                    appId: ''
+                });
+                const [geminiKey, setGeminiKey] = useState('');
+                const [saving, setSaving] = useState(false);
+                const [error, setError] = useState('');
+
+                const handleSubmit = (e) => {
+                    e.preventDefault();
+                    setError('');
+                    // Basic validation
+                    if (!fbConfig.apiKey || !fbConfig.authDomain || !fbConfig.projectId || !fbConfig.appId) {
+                        setError('Please fill all required Firebase fields (apiKey, authDomain, projectId, appId)');
+                        return;
+                    }
+                    if (!geminiKey.trim()) {
+                        setError('Gemini API Key is required');
+                        return;
+                    }
+                    setSaving(true);
+                    try {
+                        saveConfig(fbConfig, geminiKey);
+                        onConfigSaved(); // trigger reload/init
+                    } catch (err) {
+                        setError('Failed to save configuration');
+                        setSaving(false);
+                    }
+                };
+
+                return (
+                    <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
+                        <div className="max-w-lg w-full bg-white rounded-[3rem] shadow-2xl p-8 md:p-12 border animate-in fade-in">
+                            <div className="flex justify-center mb-8">
+                                <div className="w-20 h-20 bg-teal-100 rounded-full flex items-center justify-center">
+                                    <Icon name="Settings" size={32} className="text-teal-700" />
+                                </div>
+                            </div>
+                            <h2 className="text-3xl font-serif font-bold text-center mb-2">Welcome, Scholar</h2>
+                            <p className="text-center text-slate-500 text-sm mb-8">First-time setup · enter your API keys</p>
+
+                            {error && (
+                                <div className="bg-red-50 text-red-700 p-4 rounded-2xl mb-6 text-sm font-medium flex items-center gap-2">
+                                    <Icon name="AlertCircle" size={18} />
+                                    {error}
+                                </div>
+                            )}
+
+                            <form onSubmit={handleSubmit} className="space-y-6">
+                                <div>
+                                    <label className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-2">🔥 Firebase Configuration</label>
+                                    <div className="space-y-3">
+                                        <input type="text" placeholder="apiKey" value={fbConfig.apiKey} onChange={e => setFbConfig({...fbConfig, apiKey: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:border-teal-500 outline-none" required />
+                                        <input type="text" placeholder="authDomain" value={fbConfig.authDomain} onChange={e => setFbConfig({...fbConfig, authDomain: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:border-teal-500 outline-none" required />
+                                        <input type="text" placeholder="projectId" value={fbConfig.projectId} onChange={e => setFbConfig({...fbConfig, projectId: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:border-teal-500 outline-none" required />
+                                        <input type="text" placeholder="storageBucket (optional)" value={fbConfig.storageBucket} onChange={e => setFbConfig({...fbConfig, storageBucket: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:border-teal-500 outline-none" />
+                                        <input type="text" placeholder="messagingSenderId (optional)" value={fbConfig.messagingSenderId} onChange={e => setFbConfig({...fbConfig, messagingSenderId: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:border-teal-500 outline-none" />
+                                        <input type="text" placeholder="appId" value={fbConfig.appId} onChange={e => setFbConfig({...fbConfig, appId: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:border-teal-500 outline-none" required />
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-2">🤖 Gemini API Key</label>
+                                    <input type="text" placeholder="AIza... (get from makersuite.google.com)" value={geminiKey} onChange={e => setGeminiKey(e.target.value)} className="w-full p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:border-teal-500 outline-none" required />
+                                </div>
+
+                                <button type="submit" disabled={saving} className="w-full py-5 bg-slate-900 text-white rounded-2xl font-bold shadow-xl hover:bg-slate-800 active:scale-95 transition flex items-center justify-center gap-3">
+                                    {saving ? <Icon name="Loader" className="animate-spin" size={20} /> : <Icon name="Save" size={20} />}
+                                    {saving ? 'Saving...' : 'Begin Mastery'}
+                                </button>
+                            </form>
+
+                            <p className="text-[10px] text-slate-400 text-center mt-8">Keys are stored only in your browser's localStorage. Never shared.</p>
+                        </div>
+                    </div>
+                );
+            };
+
+            // ---------- MAIN APP (rendered only when configured) ----------
+            const AuthenticatedApp = ({ firebaseConfig, geminiApiKey }) => {
+                const [user, setUser] = useState(null);
+                const [profile, setProfile] = useState(null);
+                const [view, setView] = useState('landing');
+                const [activeRoom, setActiveRoom] = useState(null);
+                const [roomType, setRoomType] = useState('private');
+                const [chat, setChat] = useState([]);
+                const [loading, setLoading] = useState(true);
+                const [mentorInput, setMentorInput] = useState("");
+                const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+                const [isSummoning, setIsSummoning] = useState(false);
+                const [expandedLevel, setExpandedLevel] = useState(null);
+                const [selectedLang, setSelectedLang] = useState('English');
+                const [pendingImage, setPendingImage] = useState(null);
+                const [imageAction, setImageAction] = useState('Mark');
+                const [aiNotes, setAiNotes] = useState("");
+                const [isGeneratingNotes, setIsGeneratingNotes] = useState(false);
+                const [statusMsg, setStatusMsg] = useState("");
+                const [tempLevel, setTempLevel] = useState("GRADE_7");
+                const [firebaseError, setFirebaseError] = useState(null);
+
+                const chatEndRef = useRef(null);
+                const fileInputRef = useRef(null);
+
+                // Initialize Firebase (only once)
+                useEffect(() => {
+                    if (!firebaseConfig) return;
+                    try {
+                        if (!firebase.apps.length) {
+                            firebase.initializeApp(firebaseConfig);
+                        }
+                        // Anonymous auth
+                        firebase.auth().signInAnonymously().catch(err => {
+                            console.warn('Anonymous auth failed, but may continue');
+                        });
+                    } catch (err) {
+                        setFirebaseError(err.message);
+                    }
+                }, [firebaseConfig]);
+
+                // Auth state listener
+                useEffect(() => {
+                    if (!firebase.apps.length) return;
+                    const unsub = firebase.auth().onAuthStateChanged(u => {
+                        setUser(u);
+                    }, err => setFirebaseError(err.message));
+                    return () => unsub();
+                }, []);
+
+                // Profile snapshot
+                useEffect(() => {
+                    if (!user || !firebase.apps.length) return;
+                    const appId = 'sirkhulu-academy-pro'; // fixed appId
+                    const unsub = firebase.firestore().collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('profile').doc('data')
+                        .onSnapshot(snap => {
+                            if (snap.exists) {
+                                setProfile(snap.data());
+                                setView('home');
+                            } else {
+                                setView('onboarding');
+                            }
+                            setLoading(false);
+                        }, (err) => {
+                            console.error("Profile sync error:", err);
+                            setFirebaseError(err.message);
+                            setLoading(false);
+                        });
+                    return () => unsub();
+                }, [user]);
+
+                // Chat sync
+                useEffect(() => {
+                    if (!user || !activeRoom || !firebase.apps.length) return;
+                    const appId = 'sirkhulu-academy-pro';
+                    const path = roomType === 'private' 
+                        ? firebase.firestore().collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('rooms').doc(activeRoom).collection('messages')
+                        : firebase.firestore().collection('artifacts').doc(appId).collection('public').doc('data').collection(`hall_${activeRoom.replace(/\s/g, '_')}`);
+
+                    const unsub = path.orderBy('timestamp', 'asc').limitToLast(50).onSnapshot(snap => {
+                        setChat(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+                        setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+                    }, err => setFirebaseError(err.message));
+                    return () => unsub();
+                }, [activeRoom, user, roomType]);
+
+                // Generate notes using Gemini
+                const generateStudyNotes = async () => {
+                    if (!activeRoom || isGeneratingNotes || !geminiApiKey) return;
+                    setIsGeneratingNotes(true);
+                    setStatusMsg("Architecting mastery notes...");
+                    try {
+                        const prompt = `Based on our current study room: ${activeRoom} and our history, please generate a set of comprehensive academic study notes for a ${profile?.level} student following the ${profile?.syllabus} syllabus. Include key formulas, definitions, and one example problem. Use LaTeX for math.`;
+                        const result = await fetchGemini(prompt, "You are SirKhulu, the Master Mentor.", geminiApiKey);
+                        setAiNotes(result || 'Notes could not be generated.');
+                    } catch (e) {
+                        console.error("Notes generation failed", e);
+                        setStatusMsg("Failed: " + e.message);
+                    } finally {
+                        setIsGeneratingNotes(false);
+                        setStatusMsg("");
+                    }
+                };
+
+                const simplifyConcept = async (messageId) => {
+                    const targetMsg = chat.find(m => m.id === messageId);
+                    if (!targetMsg || !geminiApiKey) return;
+                    setIsSummoning(true);
+                    setStatusMsg("Finding a wise metaphor...");
+                    try {
+                        const prompt = `Simplify the following academic explanation into a fatherly Zimbabwean metaphor (Shona/Ndebele nuances included) that a student can easily grasp. Make it grounded in daily life: "${targetMsg.content}"`;
+                        const result = await fetchGemini(prompt, "You are SirKhulu, the Master Mentor.", geminiApiKey);
+                        const appId = 'sirkhulu-academy-pro';
+                        const path = roomType === 'private' 
+                            ? firebase.firestore().collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('rooms').doc(activeRoom).collection('messages')
+                            : firebase.firestore().collection('artifacts').doc(appId).collection('public').doc('data').collection(`hall_${activeRoom.replace(/\s/g, '_')}`);
+                        
+                        await path.add({
+                            sender: 'SirKhulu', role: 'assistant', content: `**Wise Metaphor ✨**\n\n${result}`,
+                            timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                        });
+                    } catch (e) {
+                        console.error("Simplification failed", e);
+                    } finally {
+                        setIsSummoning(false);
+                        setStatusMsg("");
+                    }
+                };
+
+                const generateMasteryReport = async () => {
+                    if (chat.length === 0 || !geminiApiKey) return;
+                    setIsGeneratingNotes(true);
+                    setStatusMsg("Compiling Mastery Report...");
+                    try {
+                        const historyText = chat.map(m => `${m.sender}: ${m.content}`).join('\n');
+                        const prompt = `Review this conversation history and provide a "Mastery Report ✨". 
+                        1. List the specific concepts the student demonstrated understanding of.
+                        2. Identify areas where they struggled.
+                        3. Suggest the specific ZIMSEC/Cambridge syllabus code or topic they should focus on next.
+                        Keep it encouraging.`;
+                        const result = await fetchGemini(prompt, "You are SirKhulu, analyzing a scholar's progress.", geminiApiKey);
+                        setAiNotes(result || 'Report generation failed.');
+                    } catch (e) {
+                        console.error("Report failed", e);
+                    } finally {
+                        setIsGeneratingNotes(false);
+                        setStatusMsg("");
+                    }
+                };
+
+                const architectStudyPlan = async () => {
+                    if (!profile || !geminiApiKey) return;
+                    setIsSummoning(true);
+                    setStatusMsg("Architecting your roadmap...");
+                    try {
+                        const prompt = `Generate a 7-day Study Plan for a ${profile.level} student registered for: ${profile.enrolledSubjects?.join(', ') || 'various subjects'}. Syllabus: ${profile.syllabus}. Focus on balanced learning and exam preparation.`;
+                        const result = await fetchGemini(prompt, "You are SirKhulu, the Master Mentor.", geminiApiKey);
+                        
+                        const appId = 'sirkhulu-academy-pro';
+                        const path = firebase.firestore().collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('rooms').doc('Dashboard').collection('messages');
+                        await path.add({
+                            sender: 'SirKhulu', role: 'assistant', content: `**7-Day Scholar Roadmap ✨**\n\n${result}`,
+                            timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                        });
+                        setActiveRoom("Dashboard");
+                        setRoomType("private");
+                        setView("classroom");
+                    } catch (e) {
+                        console.error("Plan failed", e);
+                    } finally {
+                        setIsSummoning(false);
+                        setStatusMsg("");
+                    }
+                };
+
+                const askSirKhulu = async (text, img = null, forcedSummon = false) => {
+                    if ((!text && !img && !forcedSummon) || isSummoning || !geminiApiKey) return;
+                    
+                    const isHall = roomType === 'discussion';
+                    const appId = 'sirkhulu-academy-pro';
+                    const roomPath = isHall 
+                        ? firebase.firestore().collection('artifacts').doc(appId).collection('public').doc('data').collection(`hall_${activeRoom.replace(/\s/g, '_')}`)
+                        : firebase.firestore().collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('rooms').doc(activeRoom).collection('messages');
+
+                    if (!forcedSummon) {
+                        await roomPath.add({
+                            sender: profile?.name || 'Scholar', role: 'user', content: text || `[Attached Image for ${imageAction}]`, 
+                            image: img, timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                        });
+                        setMentorInput("");
+                        setPendingImage(null);
+                    }
+
+                    setIsSummoning(true);
+                    setStatusMsg("Consulting the Master's wisdom...");
+                    try {
+                        const history = chat.slice(-10).map(m => `${m.sender}: ${m.content}`).join('\n');
+                        let promptToUse = '';
+                        let systemInstruction = 'You are SirKhulu, the Master Mentor.';
+
+                        if (forcedSummon) {
+                            if (roomType === 'discussion') {
+                                promptToUse = getSummonPrompt(history, activeRoom);
+                            } else {
+                                // forced but private: use provided text as prompt (e.g., test generation)
+                                promptToUse = text || 'Continue the lesson.';
+                            }
+                        } else {
+                            // normal private chat
+                            promptToUse = getPrivatePrompt(profile, activeRoom, selectedLang, history);
+                        }
+
+                        const resText = await fetchGemini(promptToUse, systemInstruction, geminiApiKey);
+                        const answer = resText || "Muzukuru, please focus on our academic goal.";
+
+                        await roomPath.add({
+                            sender: 'SirKhulu', role: 'assistant', content: answer,
+                            timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                        });
+                    } catch (e) { 
+                        console.error(e);
+                        setStatusMsg("Error: " + e.message);
+                    } finally { 
+                        setIsSummoning(false); 
+                        setStatusMsg(""); 
+                    }
+                };
+
+                if (loading) return <div className="h-screen flex items-center justify-center font-serif text-teal-700 animate-pulse">Summoning Academy Hub...</div>;
+                if (firebaseError) return (
+                    <div className="h-screen flex items-center justify-center p-6">
+                        <div className="bg-red-50 border border-red-200 rounded-3xl p-8 max-w-md text-center">
+                            <Icon name="AlertTriangle" size={40} className="text-red-500 mx-auto mb-4" />
+                            <h2 className="font-bold text-xl mb-2">Firebase Error</h2>
+                            <p className="text-sm text-slate-600 mb-4">{firebaseError}</p>
+                            <button onClick={() => window.location.reload()} className="px-6 py-3 bg-slate-800 text-white rounded-xl">Retry</button>
+                        </div>
+                    </div>
+                );
+
+                // ---------- ONBOARDING (profile creation) ----------
+                if (view === 'onboarding') {
+                    return (
+                        <div className="max-w-md w-full p-8 md:p-12 bg-white rounded-[4rem] border shadow-2xl mt-20 mx-auto text-center animate-in zoom-in">
+                            <Icon name="Sparkles" size={48} className="text-teal-500 mb-8 mx-auto animate-pulse" />
+                            <h2 className="text-4xl font-serif font-bold mb-8 text-slate-800 tracking-tight">Scholar's Admission</h2>
+                            <form onSubmit={async e => {
+                                e.preventDefault();
+                                const subjects = Array.from(e.target.subjects.selectedOptions).map(o => o.value);
+                                const appId = 'sirkhulu-academy-pro';
+                                const d = { 
+                                    name: e.target.name.value, 
+                                    level: e.target.level.value, 
+                                    syllabus: e.target.syllabus.value, 
+                                    enrolledSubjects: subjects, 
+                                    role: e.target.name.value.toLowerCase().includes('mupita') ? 'admin' : 'student' 
+                                };
+                                await firebase.firestore().collection('artifacts').doc(appId).collection('users').doc(user.uid).collection('profile').doc('data').set(d);
+                            }} className="space-y-6">
+                                <input name="name" required placeholder="Legal Name" className="w-full p-5 rounded-2xl bg-slate-50 outline-none font-bold text-sm border border-transparent focus:border-teal-500 transition-all" />
+                                <select 
+                                    name="level" 
+                                    className="w-full p-5 rounded-2xl bg-slate-50 font-bold text-sm outline-none border border-transparent focus:border-teal-500 transition-all"
+                                    onChange={(e) => setTempLevel(e.target.value)}
+                                >
+                                    <option value="GRADE_7">Grade 7</option>
+                                    <option value="FORM_4">O-Level</option>
+                                    <option value="FORM_6">A-Level</option>
+                                </select>
+                                <select name="syllabus" className="w-full p-5 rounded-2xl bg-slate-50 font-bold text-sm outline-none border border-transparent focus:border-teal-500 transition-all">
+                                    <option value="ZIMSEC">ZIMSEC</option>
+                                    <option value="Cambridge (CIE)">Cambridge</option>
+                                </select>
+                                <div className="text-left">
+                                    <label className="text-[10px] font-bold uppercase text-slate-400 mb-2 ml-4">Select Registered Rooms</label>
+                                    <select name="subjects" multiple className="w-full p-4 rounded-2xl bg-slate-50 h-32 outline-none text-xs font-medium custom-scrollbar border border-transparent focus:border-teal-500 transition-all">
+                                        {ACADEMY_DATA[tempLevel || 'GRADE_7'].map(s => <option key={s} value={s}>{s}</option>)}
+                                    </select>
+                                    <p className="text-[9px] mt-2 ml-4 opacity-40">Hold Ctrl (Cmd) to select multiple.</p>
+                                </div>
+                                <button className="w-full py-6 bg-slate-900 text-white rounded-2xl font-bold shadow-xl active:scale-95 transition-all text-sm uppercase tracking-widest">Begin Mastery ✨</button>
+                            </form>
+                        </div>
+                    );
+                }
+
+                // ---------- MAIN LAYOUT (home or classroom) ----------
+                return (
+                    <div className="min-h-screen flex flex-col overflow-hidden bg-slate-50">
+                        {/* Header */}
+                        <header className="h-16 border-b bg-white flex items-center justify-between px-4 md:px-6 sticky top-0 z-50 shadow-sm">
+                            <div className="flex items-center gap-2 md:gap-4">
+                                <button onClick={() => setIsSidebarOpen(true)} className="p-2 hover:bg-slate-100 rounded-lg transition" aria-label="Open menu"><Icon name="Menu" /></button>
+                                <div className="flex flex-col">
+                                    <h1 className="font-serif font-bold text-base md:text-lg leading-none text-slate-800">SirKhulu Academy</h1>
+                                    <span className="text-[8px] md:text-[9px] uppercase tracking-[0.2em] font-bold text-teal-600">Mutare Mastery Hub</span>
+                                </div>
+                            </div>
+                            {activeRoom && (
+                                <div className="flex items-center gap-2 md:gap-4">
+                                    <div className="hidden md:flex items-center gap-2 bg-slate-50 border px-4 py-1.5 rounded-full text-xs font-bold">
+                                        <Icon name={roomType === 'private' ? "Lock" : "Users"} size={14} className="text-teal-600" />
+                                        <span className="truncate max-w-[150px]">{activeRoom}</span>
+                                    </div>
+                                    <button onClick={() => setView('home')} className="p-2 hover:bg-slate-100 rounded-lg" aria-label="Close classroom"><Icon name="X" /></button>
+                                </div>
+                            )}
+                            <div className="flex items-center gap-4">
+                                {profile?.role === 'admin' && <span className="px-2 py-0.5 bg-red-100 text-red-600 text-[9px] font-bold rounded">Faculty</span>}
+                                <div className="w-8 h-8 rounded-full bg-teal-600 flex items-center justify-center text-white text-xs font-bold ring-2 ring-teal-50 ring-offset-1" title={profile?.name}>{profile?.name?.[0]}</div>
+                            </div>
+                        </header>
+
+                        {/* Sidebar */}
+                        <div className={`fixed inset-y-0 left-0 w-80 bg-white shadow-2xl z-[100] transform transition-transform duration-500 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+                            <div className="p-8 border-b flex justify-between items-center bg-slate-50">
+                                <h2 className="font-serif font-bold text-2xl">Navigator</h2>
+                                <button onClick={() => setIsSidebarOpen(false)} aria-label="Close menu"><Icon name="X" /></button>
+                            </div>
+                            <div className="p-6 space-y-6 overflow-y-auto h-[calc(100%-100px)] custom-scrollbar">
+                                <button onClick={() => { setView('home'); setIsSidebarOpen(false); setActiveRoom(null); }} className="w-full flex items-center gap-4 p-4 bg-slate-900 text-white rounded-2xl shadow-lg active:scale-95 transition">
+                                    <Icon name="Home" /> <span className="font-bold text-sm">Dashboard</span>
+                                </button>
+
+                                <button onClick={architectStudyPlan} className="w-full p-4 bg-teal-50 text-teal-700 border border-teal-100 rounded-2xl flex items-center gap-3 shadow-sm hover:bg-teal-100 transition">
+                                    <Icon name="Sparkles" size={18} />
+                                    <span className="font-bold text-xs uppercase tracking-wider text-left">Study Plan Architect ✨</span>
+                                </button>
+
+                                <div>
+                                    <h4 className="text-[10px] font-bold uppercase text-slate-400 mb-4 px-2 tracking-widest">Community Hubs</h4>
+                                    <div className="space-y-1">
+                                        <button onClick={() => { setActiveRoom("Common Discussion Hall"); setRoomType('discussion'); setView('classroom'); setIsSidebarOpen(false); }} className="w-full flex items-center justify-between p-3 rounded-xl hover:bg-slate-50 text-xs font-bold transition">
+                                            <div className="flex items-center gap-3"><Icon name="Users" size={16} className="text-teal-600" /><span>Student Union Hall</span></div>
+                                            <Icon name="ChevronRight" size={12} className="opacity-20" />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {['GRADE_7', 'FORM_4', 'FORM_6'].map(lvl => (
+                                    <div key={lvl}>
+                                        <button onClick={() => setExpandedLevel(expandedLevel === lvl ? null : lvl)} className={`w-full flex items-center justify-between p-3 rounded-xl transition ${expandedLevel === lvl ? 'bg-teal-50 text-teal-600' : 'hover:bg-slate-50'}`}>
+                                            <span className="text-[10px] font-bold uppercase tracking-widest">{lvl.replace('_', ' ')} Classrooms</span>
+                                            <Icon name={expandedLevel === lvl ? "ChevronDown" : "ChevronRight"} size={14} />
+                                        </button>
+                                        {expandedLevel === lvl && (
+                                            <div className="mt-2 ml-4 space-y-1 border-l-2 border-slate-100 pl-4">
+                                                {ACADEMY_DATA[lvl].map(sub => {
+                                                    const isEnrolled = profile?.enrolledSubjects?.includes(sub);
+                                                    return (
+                                                        <button 
+                                                            key={sub} 
+                                                            disabled={!isEnrolled}
+                                                            onClick={() => { setActiveRoom(sub); setRoomType('private'); setView('classroom'); setIsSidebarOpen(false); }}
+                                                            className={`w-full text-left p-2 rounded-lg text-xs font-medium transition flex items-center justify-between ${isEnrolled ? 'hover:bg-slate-50 text-slate-700' : 'opacity-30 cursor-not-allowed'}`}
+                                                        >
+                                                            <span>{sub}</span>
+                                                            {!isEnrolled && <Icon name="Lock" size={10} />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+
+                                {/* Reset config option */}
+                                <div className="pt-6 mt-6 border-t">
+                                    <button onClick={() => { localStorage.clear(); window.location.reload(); }} className="text-xs text-slate-400 hover:text-red-500 transition flex items-center gap-2">
+                                        <Icon name="RefreshCw" size={14} /> Reset Configuration
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Main content */}
+                        <main className="flex-grow flex flex-col items-center overflow-y-auto custom-scrollbar">
+                            {view === 'home' && (
+                                <div className="max-w-6xl w-full p-4 md:p-6 lg:p-12 space-y-8 md:space-y-10 animate-in fade-in">
+                                    <div className="p-8 md:p-12 lg:p-20 bg-white rounded-[3rem] md:rounded-[4rem] border relative overflow-hidden shadow-sm text-center">
+                                        <div className="relative z-10">
+                                            <h2 className="text-4xl md:text-5xl lg:text-7xl font-serif font-bold mb-4 md:mb-6 tracking-tighter text-slate-800">Mhoro, {profile?.name}!</h2>
+                                            <p className="text-lg md:text-xl text-slate-500 max-w-xl mx-auto mb-8 md:mb-12 italic leading-relaxed">"Knowledge is a mountain, but Mutare scholars carry the sun in their eyes."</p>
+                                            <div className="flex flex-wrap justify-center gap-4">
+                                                <button onClick={() => { setActiveRoom("Common Discussion Hall"); setRoomType('discussion'); setView('classroom'); }} className="px-8 py-4 md:px-10 md:py-5 bg-teal-600 text-white rounded-[2rem] font-bold text-base md:text-lg shadow-xl shadow-teal-500/20 active:scale-95 transition flex items-center gap-3">
+                                                    <Icon name="Users" /> Union Hall
+                                                </button>
+                                                <button onClick={architectStudyPlan} className="px-8 py-4 md:px-10 md:py-5 bg-indigo-600 text-white rounded-[2rem] font-bold text-base md:text-lg shadow-xl shadow-indigo-500/20 active:scale-95 transition flex items-center gap-3">
+                                                    <Icon name="Sparkles" /> Build Study Plan ✨
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <Icon name="Zap" size={200} className="absolute -right-20 -bottom-20 opacity-[0.03] pointer-events-none hidden md:block" />
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
+                                        {profile?.enrolledSubjects?.map(sub => (
+                                            <button key={sub} onClick={() => { setActiveRoom(sub); setRoomType('private'); setView('classroom'); }} className="p-6 md:p-8 bg-white border rounded-[2rem] md:rounded-[2.5rem] shadow-sm hover:shadow-xl hover:-translate-y-2 transition flex flex-col items-start group">
+                                                <div className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-teal-50 text-teal-600 flex items-center justify-center mb-4 md:mb-6 group-hover:scale-110 transition"><Icon name="BookOpen" /></div>
+                                                <span className="font-bold text-base md:text-lg text-slate-800">{sub} Room</span>
+                                                <p className="text-[9px] md:text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Classroom • {profile?.level}</p>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {view === 'classroom' && (
+                                <div className="max-w-7xl w-full flex flex-col lg:flex-row h-[calc(100vh-64px)] p-2 md:p-4 lg:p-6 gap-4 md:gap-6">
+                                    {/* Chat area */}
+                                    <div className="flex-grow flex flex-col bg-white rounded-[2rem] md:rounded-[3.5rem] border shadow-2xl overflow-hidden relative">
+                                        <div className="flex-grow overflow-y-auto p-4 md:p-6 lg:p-12 space-y-6 md:space-y-10 custom-scrollbar scroll-smooth">
+                                            {chat.length === 0 && (
+                                                <div className="h-full flex flex-col items-center justify-center text-slate-300">
+                                                    <Icon name="MessageCircle" size={48} className="mb-4 opacity-30" />
+                                                    <p className="text-sm font-medium">No messages yet. Start the conversation.</p>
+                                                </div>
+                                            )}
+                                            {chat.map((m, idx) => (
+                                                <div key={m.id || idx} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'} message-anim group`}>
+                                                    <div className="flex items-center gap-2 mb-2 px-4">
+                                                        <span className="text-[9px] md:text-[10px] font-bold uppercase tracking-widest opacity-40">{m.sender}</span>
+                                                        {m.sender === 'SirKhulu' && (
+                                                            <button 
+                                                                onClick={() => simplifyConcept(m.id)}
+                                                                className="text-[8px] md:text-[9px] font-bold text-teal-600 opacity-0 group-hover:opacity-100 transition px-2 py-0.5 border border-teal-100 rounded-full hover:bg-teal-50"
+                                                                aria-label="Explain with metaphor"
+                                                            >
+                                                                Explain with Metaphor ✨
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                    <div className={`p-4 md:p-8 rounded-[1.5rem] md:rounded-[2.5rem] max-w-[95%] md:max-w-[85%] shadow-lg border leading-relaxed ${m.role === 'user' ? 'bg-slate-900 text-white rounded-tr-none' : 'bg-teal-50 text-teal-900 border-teal-100 rounded-tl-none font-serif'}`}>
+                                                        {m.image && <img src={`data:image/png;base64,${m.image}`} className="rounded-2xl mb-4 max-w-full h-auto border-4 border-white/20" alt="User upload" />}
+                                                        <MathDisplay text={m.content} />
+                                                    </div>
+                                                </div>
+                                            ))}
+                                            {(isSummoning || isGeneratingNotes) && (
+                                                <div className="px-4 md:px-10 flex flex-col items-center justify-center py-4 bg-teal-50/50 rounded-2xl animate-pulse mx-2 md:mx-8">
+                                                    <Icon name="Sparkles" size={24} className="text-teal-600 mb-2" />
+                                                    <p className="text-[9px] md:text-[10px] font-bold text-teal-600 uppercase tracking-[0.3em]">{statusMsg || "CONSULTING THE MASTER..."}</p>
+                                                </div>
+                                            )}
+                                            <div ref={chatEndRef} />
+                                        </div>
+
+                                        {/* Input area */}
+                                        <div className="p-4 md:p-6 lg:p-10 border-t bg-slate-50 flex flex-col gap-4">
+                                            {pendingImage && (
+                                                <div className="flex items-center gap-4 bg-white p-3 rounded-2xl border animate-in fade-in">
+                                                    <img src={`data:image/png;base64,${pendingImage}`} className="w-12 h-12 md:w-16 md:h-16 rounded-lg object-cover" alt="Preview" />
+                                                    <div className="flex-grow">
+                                                        <p className="text-[9px] md:text-[10px] font-bold opacity-40 uppercase">Specify Action</p>
+                                                        <select value={imageAction} onChange={e => setImageAction(e.target.value)} className="text-xs font-bold outline-none bg-transparent">
+                                                            <option value="Mark">Mark my work</option>
+                                                            <option value="Explain">Explain this question</option>
+                                                            <option value="Solve">Solve Step-by-step</option>
+                                                        </select>
+                                                    </div>
+                                                    <button onClick={() => setPendingImage(null)} className="p-2" aria-label="Remove image"><Icon name="X" size={16}/></button>
+                                                </div>
+                                            )}
+
+                                            <div className="flex gap-2 md:gap-4 items-center">
+                                                <button 
+                                                    onClick={() => fileInputRef.current?.click()} 
+                                                    className="p-4 md:p-6 bg-teal-600 text-white rounded-2xl md:rounded-3xl shadow-xl hover:scale-105 active:scale-95 transition"
+                                                    aria-label="Attach image"
+                                                >
+                                                    <Icon name="Camera" size={20} className="md:w-6 md:h-6"/>
+                                                </button>
+                                                <input 
+                                                    ref={fileInputRef} 
+                                                    type="file" 
+                                                    className="hidden" 
+                                                    accept="image/*" 
+                                                    onChange={e => {
+                                                        if (e.target.files && e.target.files[0]) {
+                                                            const reader = new FileReader();
+                                                            reader.onloadend = () => setPendingImage(reader.result.split(',')[1]);
+                                                            reader.readAsDataURL(e.target.files[0]);
+                                                        }
+                                                    }} 
+                                                />
+                                                
+                                                <input 
+                                                    value={mentorInput} 
+                                                    onChange={e => setMentorInput(e.target.value)} 
+                                                    onKeyDown={e => e.key === 'Enter' && askSirKhulu(mentorInput, pendingImage)}
+                                                    placeholder={roomType === 'discussion' ? "Discuss with fellow scholars..." : `Continue ${activeRoom} lesson...`} 
+                                                    className="flex-grow p-4 md:p-6 rounded-2xl md:rounded-3xl border-none shadow-inner outline-none font-bold text-base md:text-lg bg-white" 
+                                                />
+
+                                                {roomType === 'discussion' ? (
+                                                    <button onClick={() => askSirKhulu(null, null, true)} className="summon-btn p-4 md:p-6 bg-teal-600 text-white rounded-2xl md:rounded-3xl shadow-xl font-bold text-xs uppercase tracking-widest flex items-center gap-2">
+                                                        <Icon name="Sparkles" size={16}/> <span className="hidden md:inline">Summon</span> ✨
+                                                    </button>
+                                                ) : (
+                                                    <button onClick={() => askSirKhulu(mentorInput, pendingImage)} className="p-4 md:p-6 bg-slate-900 text-white rounded-2xl md:rounded-3xl shadow-xl hover:scale-105 transition" aria-label="Send message"><Icon name="Send" size={20} className="md:w-6 md:h-6"/></button>
+                                                )}
+                                            </div>
+
+                                            <div className="flex justify-between items-center px-2 flex-wrap gap-2">
+                                                <div className="flex gap-2">
+                                                    {roomType === 'private' && (
+                                                        <div className="flex gap-1 p-1 bg-white border rounded-full self-start">
+                                                            {['English', 'ChiShona', 'IsiNdebele'].map(l => (
+                                                                <button key={l} onClick={() => setSelectedLang(l)} className={`px-3 py-1 rounded-full text-[8px] md:text-[9px] font-bold uppercase transition ${selectedLang === l ? 'bg-teal-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-50'}`}>{l}</button>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                {roomType === 'private' && (
+                                                    <button 
+                                                        onClick={async () => {
+                                                            const p = `Generate a 5-question multiple choice practice test for a ${profile?.level} ${activeRoom} student. Strictly focus on current topics discussed in this chat. Format with questions followed by the answer key at the bottom. Use LaTeX.`;
+                                                            await askSirKhulu(p, null, true);
+                                                        }}
+                                                        className="text-[9px] md:text-[10px] font-bold bg-indigo-50 text-indigo-700 px-4 py-2 rounded-full border border-indigo-100 hover:bg-indigo-100 transition shadow-sm flex items-center gap-2"
+                                                    >
+                                                        <Icon name="Award" size={14} /> Test My Knowledge ✨
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Right panel (notes) - hidden on small screens, visible lg */}
+                                    <div className="hidden xl:flex w-96 flex-col gap-6">
+                                        <div className="p-6 bg-white border rounded-[2rem] md:rounded-[3rem] shadow-xl flex flex-col flex-grow">
+                                            <div className="flex justify-between items-center mb-6">
+                                                <h3 className="font-serif font-bold text-xl text-slate-800">Study Notes</h3>
+                                                <div className="flex gap-2">
+                                                    <button 
+                                                        onClick={generateMasteryReport}
+                                                        className="p-2 rounded-full border bg-indigo-50 text-indigo-600 border-indigo-100 hover:bg-indigo-100 transition"
+                                                        title="Generate Mastery Report ✨"
+                                                    >
+                                                        <Icon name="FileText" size={16} />
+                                                    </button>
+                                                    <button 
+                                                        onClick={generateStudyNotes}
+                                                        disabled={isGeneratingNotes}
+                                                        className={`p-2 rounded-full border transition-all ${isGeneratingNotes ? 'bg-slate-100 text-slate-300 border-slate-100' : 'bg-teal-50 text-teal-600 border-teal-100 hover:bg-teal-100'}`}
+                                                        title="Architect Mastery Notes ✨"
+                                                    >
+                                                        <Icon name={isGeneratingNotes ? "Loader" : "Sparkles"} size={16} className={isGeneratingNotes ? "animate-spin" : ""} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div className={`flex-grow bg-slate-50 rounded-2xl p-6 overflow-y-auto custom-scrollbar relative min-h-[200px] ${isGeneratingNotes ? 'shimmer' : ''}`}>
+                                                {aiNotes ? (
+                                                    <MathDisplay text={aiNotes} />
+                                                ) : (
+                                                    <div className="h-full flex flex-col items-center justify-center opacity-20 text-center">
+                                                        <Icon name="Book" size={32} className="mb-2" />
+                                                        <p className="text-[10px] font-bold uppercase tracking-widest leading-loose">The Scholar's Ledger is Empty.<br/>Ask SirKhulu to architect notes.</p>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {roomType === 'discussion' && (
+                                            <div className="p-6 bg-slate-900 text-white rounded-[2rem] shadow-xl flex flex-col">
+                                                <Icon name="Users" size={32} className="text-teal-400 mb-4" />
+                                                <h3 className="font-serif font-bold text-xl mb-4">Hall Rules</h3>
+                                                <ul className="text-[9px] font-bold uppercase tracking-widest space-y-4 opacity-70">
+                                                    <li>1. Strictly English only.</li>
+                                                    <li>2. Discuss first. Help others.</li>
+                                                    <li>3. No non-academic talk.</li>
+                                                    <li>4. SirKhulu monitors silently.</li>
+                                                </ul>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+                        </main>
+
+                        <footer className="py-8 text-center text-[8px] md:text-[10px] font-bold uppercase tracking-[0.4em] md:tracking-[0.6em] opacity-30 font-serif italic border-t bg-white text-slate-500">SirKhulu Academy • Mutare Mastery Hub</footer>
+                    </div>
+                );
+            };
+
+            // ---------- MASTER HUB CONFIGURATION ----------
+            const MASTER_CONFIG = {
+                firebaseConfig: {
+                    apiKey: "AIzaSyB_tNTvT9i0znw5vEQLGEV3c-JqbNoU-lE",
+                    authDomain: "sirkhulu-academy-b751b.firebaseapp.com",
+                    projectId: "sirkhulu-academy-b751b",
+                    storageBucket: "sirkhulu-academy-b751b.firebasestorage.app",
+                    messagingSenderId: "570932983734",
+                    appId: "1:570932983734:web:9124846123e2e8fe983317"
+                },
+                geminiApiKey: "YOUR_GEMINI_KEY_HERE" // Paste your Gemini key inside the quotes
+            };
+
+            // ---------- ROOT COMPONENT (Straight to Academy) ----------
+            const Root = () => {
+                return (
+                    <AuthenticatedApp 
+                        firebaseConfig={MASTER_CONFIG.firebaseConfig} 
+                        geminiApiKey={MASTER_CONFIG.geminiApiKey} 
+                    />
+                );
+            };
+
+            const root = ReactDOM.createRoot(document.getElementById('root'));
+            root.render(<Root />);
+        })();
+    </script>
+</body>
+</html>
